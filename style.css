@@ -213,6 +213,14 @@ body{
 /* 收纳位置筛选（更紧凑的 chips） */
 .box-filter{margin-top:-6px;margin-bottom:14px}
 .box-filter .chip{padding:5px 10px;font-size:11px;border-radius:10px}
+/* 新增位置按钮（虚线样式） */
+.chip-add{border-style:dashed;color:var(--primary);background:var(--primary-soft);font-weight:600}
+/* 设置页位置管理行 */
+.box-manage-row{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--line)}
+.box-manage-row:last-of-type{border-bottom:none}
+.bm-name{flex:1;font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bm-count{font-size:12px;color:var(--text-2);flex:0 0 auto}
+.bm-del{background:var(--accent-soft);color:var(--danger);border:none;border-radius:8px;padding:5px 12px;font-size:12px;cursor:pointer;flex:0 0 auto}
 /* 卡片收纳位置徽标 */
 .cloth-box{font-size:10px;font-weight:600;color:var(--primary);margin-top:3px}
 /* 没洗标记（卡片上橙色，洗完点一下直接标"已洗"） */

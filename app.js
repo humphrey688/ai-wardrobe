@@ -97,7 +97,7 @@ const Store = {
   saveOutfits(list) { Store.set('outfits', list); Store.set('dirty', true); },
   settings: () => Object.assign({
     city: { name: '武汉·华科', admin1: '湖北省', lat: 30.5113, lon: 114.4237 },
-    favColors: [], avoidColors: [], favStyles: [],
+    favColors: [], avoidColors: [], favStyles: [], boxes: [],
   }, Store.get('settings', {})),
   saveSettings(s) { Store.set('settings', s); },
 };
@@ -1349,28 +1349,81 @@ function dryingLabel(c) {
   return `🌤️ 晾着 · 已晾 ${d} 天`;
 }
 function boxIcon(k) {
-  const f = [...BOX_OPTIONS.cloth, ...BOX_OPTIONS.shoes].find(o => o.k === k);
+  const f = allBoxOptions().find(o => o.k === k);
   return f ? f.icon : '📦';
+}
+/* 用户自定义的收纳位置（存在 settings.boxes 里，随云端同步） */
+function customBoxes() {
+  const s = state.settings || {};
+  return Array.isArray(s.boxes) ? s.boxes : [];
+}
+/* 全部可选位置 = 内置（去重）+ 自定义 */
+function allBoxOptions() {
+  const base = [...BOX_OPTIONS.cloth, ...BOX_OPTIONS.shoes].filter((o, i, arr) => arr.findIndex(x => x.k === o.k) === i);
+  return [...base, ...customBoxes().map(k => ({ k, icon: '🏷️' }))];
+}
+/* 新增自定义位置（selectAfter=false 时不改变当前选中） */
+function addCustomBox(selectAfter) {
+  const name = prompt('新位置的名字（如：床头柜、老家柜子、鞋柜）：', '');
+  if (name === null) return;
+  const k = String(name).trim();
+  if (!k) { toast('名字不能为空'); return; }
+  if (allBoxOptions().some(o => o.k === k)) { toast('已经有这个位置了'); return; }
+  state.settings.boxes = [...customBoxes(), k];
+  Store.saveSettings(state.settings);
+  if (selectAfter !== false) updateBoxChips(chipState($('#catChips'))[0] || 'top', k);
+  renderBoxManage();
+  renderWardrobe();
+  toast(`已新增位置「${k}」`);
+}
+/* 删除自定义位置（内置位置不可删） */
+function deleteCustomBox(k) {
+  const n = state.clothes.filter(c => c.box === k).length;
+  if (!confirm(`删除位置「${k}」？${n ? `\n该位置下的 ${n} 件衣物会变成“未标记”。` : ''}`)) return;
+  state.settings.boxes = customBoxes().filter(x => x !== k);
+  Store.saveSettings(state.settings);
+  if (n) {
+    state.clothes = state.clothes.map(c => c.box === k ? Object.assign({}, c, { box: '' }) : c);
+    Store.saveClothes(state.clothes);
+  }
+  if (state.wardrobeBox === k) state.wardrobeBox = 'all'; // 正在筛选该位置 → 切回全部，避免空屏
+  renderBoxManage();
+  renderWardrobe();
+  toast('已删除位置');
 }
 /* 按类别渲染收纳位置选项；keepBox 是当前选择（换类别后失效则用默认值） */
 function updateBoxChips(cat, keepBox) {
-  const opts = cat === 'shoes' ? BOX_OPTIONS.shoes : BOX_OPTIONS.cloth;
+  const builtin = cat === 'shoes' ? BOX_OPTIONS.shoes : BOX_OPTIONS.cloth;
+  const opts = [...builtin, ...customBoxes().map(k => ({ k, icon: '🏷️' }))];
   const valid = opts.some(o => o.k === keepBox);
   const sel = valid ? keepBox : (cat === 'shoes' ? '地上' : '上箱子');
   $('#boxChips').innerHTML = opts.map(o =>
-    `<button class="chip ${o.k === sel ? 'active' : ''}" data-box="${o.k}">${o.icon} ${o.k}</button>`).join('');
+    `<button class="chip ${o.k === sel ? 'active' : ''}" data-box="${esc(o.k)}">${o.icon} ${esc(o.k)}</button>`).join('')
+    + '<button class="chip chip-add" id="btnAddBox">＋ 新位置</button>';
 }
 /* 衣柜页收纳位置筛选（带每处件数，点一下看这个位置里有什么） */
 function renderBoxFilter() {
   const counts = {};
   state.clothes.forEach(c => { if (c.box) counts[c.box] = (counts[c.box] || 0) + 1; });
-  const opts = [...BOX_OPTIONS.cloth, ...BOX_OPTIONS.shoes].filter((o, i, arr) => arr.findIndex(x => x.k === o.k) === i); // 衣服/鞋共用的位置去重（洗衣机）
+  const opts = allBoxOptions();
   const unwashedN = state.clothes.filter(c => c.washed === false).length;
   $('#boxFilterChips').innerHTML = [
     `<button class="chip ${state.wardrobeBox === 'all' ? 'active' : ''}" data-boxf="all">全部位置 ${state.clothes.length}</button>`,
-    ...opts.map(o => `<button class="chip ${state.wardrobeBox === o.k ? 'active' : ''}" data-boxf="${o.k}">${o.icon} ${o.k}${counts[o.k] ? ' ' + counts[o.k] : ''}</button>`),
+    ...opts.map(o => `<button class="chip ${state.wardrobeBox === o.k ? 'active' : ''}" data-boxf="${esc(o.k)}">${o.icon} ${esc(o.k)}${counts[o.k] ? ' ' + counts[o.k] : ''}</button>`),
     `<button class="chip ${state.wardrobeBox === '__unwashed' ? 'active' : ''}" data-boxf="__unwashed">🧺 没洗 ${unwashedN}</button>`,
+    '<button class="chip chip-add" data-boxf="__add">＋ 新位置</button>',
   ].join('');
+}
+/* 设置页：收纳位置管理（内置位置 + 自定义位置，可删除自定义） */
+function renderBoxManage() {
+  const el = $('#boxManageList');
+  if (!el) return;
+  const countOf = k => state.clothes.filter(c => c.box === k).length;
+  const builtin = [...BOX_OPTIONS.cloth, ...BOX_OPTIONS.shoes].filter((o, i, arr) => arr.findIndex(x => x.k === o.k) === i);
+  el.innerHTML = [
+    ...builtin.map(o => `<div class="box-manage-row"><span class="bm-name">${o.icon} ${esc(o.k)}</span><span class="bm-count">${countOf(o.k)} 件</span></div>`),
+    ...customBoxes().map(k => `<div class="box-manage-row"><span class="bm-name">🏷️ ${esc(k)}</span><span class="bm-count">${countOf(k)} 件</span><button class="bm-del" data-delbox="${esc(k)}">删除</button></div>`),
+  ].join('') + '<button class="btn-secondary" id="btnAddBoxManage" style="width:100%;margin-top:10px">＋ 新增位置</button>';
 }
 
 function renderPhotoPreview(dataUrl) {
@@ -1617,6 +1670,7 @@ function renderDiary() {
 /* ================= 渲染：设置 ================= */
 function renderSettings() {
   const s = state.settings;
+  renderBoxManage(); // 收纳位置管理列表
 
   $('#favColorChips').innerHTML = COLORS.map(c =>
     `<button class="chip ${s.favColors.includes(c.k) ? 'active' : ''}" data-color="${c.k}" style="border-left:3px solid ${c.c}">${c.k}</button>`).join('');
@@ -2233,6 +2287,7 @@ async function init() {
     updateBoxChips(ch.dataset.cat, chipState($('#boxChips'))[0]); // 换类别 → 收纳位置选项跟着切
   });
   $('#boxChips').addEventListener('click', ev => {
+    if (ev.target.closest('#btnAddBox')) { addCustomBox(); return; }
     const ch = ev.target.closest('.chip');
     if (!ch) return;
     $$('#boxChips .chip').forEach(c => c.classList.remove('active'));
@@ -2355,8 +2410,16 @@ async function init() {
   $('#boxFilterChips').addEventListener('click', ev => {
     const ch = ev.target.closest('.chip');
     if (!ch) return;
+    if (ch.dataset.boxf === '__add') { addCustomBox(false); return; }
     state.wardrobeBox = ch.dataset.boxf;
     renderWardrobe();
+  });
+
+  // 设置页：收纳位置管理（新增/删除自定义位置）
+  $('#boxManageList').addEventListener('click', ev => {
+    const del = ev.target.closest('[data-delbox]');
+    if (del) { deleteCustomBox(del.dataset.delbox); return; }
+    if (ev.target.closest('#btnAddBoxManage')) addCustomBox(false);
   });
 
   // 搭配页子Tab切换（固定搭配 | 穿搭日记）
