@@ -215,6 +215,11 @@ body{
 .box-filter .chip{padding:5px 10px;font-size:11px;border-radius:10px}
 /* 新增位置按钮（虚线样式） */
 .chip-add{border-style:dashed;color:var(--primary);background:var(--primary-soft);font-weight:600}
+/* 原图 / 抠图 切换按钮组 */
+.img-toggle{display:flex;align-items:center;gap:8px;margin-top:8px}
+.img-toggle-label{font-size:12px;color:var(--text-2);flex:0 0 auto}
+.img-toggle .btn-mini{padding:7px 14px}
+.img-toggle .btn-mini.active{background:var(--primary);color:#fff}
 /* 设置页位置管理行 */
 .box-manage-row{display:flex;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--line)}
 .box-manage-row:last-of-type{border-bottom:none}

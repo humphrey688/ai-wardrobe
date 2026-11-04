@@ -1251,6 +1251,22 @@ function renderWardrobe() {
 /* ================= 弹窗：添加/编辑衣物 ================= */
 let editingId = null;
 let pendingImage = null;
+let pendingOriginal = null; // 原图（可切回）
+let pendingCut = null;      // 抠图结果（可切回原图）
+/* 原图/抠图 切换按钮状态 */
+function updateImageToggle() {
+  const wrap = $('#imgToggle');
+  if (!wrap) return;
+  const hasOrig = !!pendingOriginal;
+  const hasCut = !!pendingCut && pendingCut !== pendingOriginal;
+  if (!hasOrig) { wrap.style.display = 'none'; return; }
+  wrap.style.display = 'flex';
+  const bo = $('#btnUseOriginal'), bc = $('#btnUseCut');
+  bo.style.display = hasOrig ? '' : 'none';
+  bc.style.display = hasCut ? '' : 'none';
+  bo.classList.toggle('active', pendingImage === pendingOriginal);
+  bc.classList.toggle('active', pendingImage === pendingCut);
+}
 /* 多件识别队列：一张照片拆出的多件衣物，逐件填写保存 */
 let uploadQueue = [];   // [{ image, cls, color }]
 let queueIndex = 0;
@@ -1279,6 +1295,7 @@ function showQueueItem(i) {
   queueIndex = i;
   editingId = null;
   pendingImage = it.image;
+  pendingOriginal = null; pendingCut = it.image; updateImageToggle(); // 多件队列：每件只有抠图结果，无独立原图
   renderPhotoPreview(pendingImage);
   applyRecognition(it.cls, it.color);
   updateBoxChips(chipState($('#catChips'))[0] || 'top', null); // 每件队列重置收纳位置
@@ -1436,6 +1453,7 @@ function renderPhotoPreview(dataUrl) {
 function openClothModal(item) {
   editingId = item ? item.id : null;
   pendingImage = item ? item.image : null;
+  pendingOriginal = null; pendingCut = null; updateImageToggle();
   $('#clothModalTitle').textContent = item ? '编辑衣物' : '添加衣物';
   uploadQueue = []; queueIndex = 0; // 重置多件队列
   $('#btnDeleteCloth').style.display = item ? 'block' : 'none';
@@ -1671,6 +1689,10 @@ function renderDiary() {
 function renderSettings() {
   const s = state.settings;
   renderBoxManage(); // 收纳位置管理列表
+
+  // 照片处理方式回显
+  const aiMode = s.aiMode || 'full';
+  $$('#aiModeChips .chip').forEach(c => c.classList.toggle('active', c.dataset.aimode === aiMode));
 
   $('#favColorChips').innerHTML = COLORS.map(c =>
     `<button class="chip ${s.favColors.includes(c.k) ? 'active' : ''}" data-color="${c.k}" style="border-left:3px solid ${c.c}">${c.k}</button>`).join('');
@@ -2122,6 +2144,34 @@ async function init() {
     toast('请重新上传照片');
   };
 
+  // 原图 / 抠图结果 切换（抠图效果不好时一键切回原图）
+  $('#btnUseOriginal').onclick = () => {
+    if (!pendingOriginal) return;
+    pendingImage = pendingOriginal;
+    renderPhotoPreview(pendingImage);
+    updateImageToggle();
+    toast('已切换为原图');
+  };
+  $('#btnUseCut').onclick = () => {
+    if (!pendingCut) return;
+    pendingImage = pendingCut;
+    renderPhotoPreview(pendingImage);
+    updateImageToggle();
+    toast('已切换为抠图结果');
+  };
+
+  // 设置页：照片处理方式
+  $('#aiModeChips').addEventListener('click', ev => {
+    const ch = ev.target.closest('.chip');
+    if (!ch) return;
+    state.settings.aiMode = ch.dataset.aimode;
+    Store.saveSettings(state.settings);
+    renderSettings();
+    toast(ch.dataset.aimode === 'full' ? '已开启：AI 抠图 + 自动识别'
+      : ch.dataset.aimode === 'classify' ? '已关闭抠图：只识别品类'
+        : '已关闭全部 AI：直接用原图');
+  });
+
   async function processUpload(file) {
     const st = $('#cutStatus');
     const wrap = $('#aiProgressWrap');
@@ -2171,36 +2221,61 @@ async function init() {
     });
 
     delete st.dataset.origin;
+    // 照片处理模式：full=抠图+识别 / classify=只识别 / manual=完全手动用原图
+    const mode = (state.settings && state.settings.aiMode) || 'full';
+    const wantCut = mode === 'full';
+    const wantCls = mode === 'full' || mode === 'classify';
     try {
       // 1. 压缩并立即预览原图
       st.textContent = '正在处理照片…';
       st.className = 'cut-status busy';
       const origin = await compressImage(file, 640, 0.9);
       st.dataset.origin = origin; // 留作重试
+      pendingOriginal = origin;
+      pendingCut = null;
       pendingImage = origin;
       renderPhotoPreview(pendingImage);
+      updateImageToggle();
+
+      // 1b. 完全手动：直接用原图，不跑任何 AI
+      if (!wantCut && !wantCls) {
+        uploadQueue = []; queueIndex = 0;
+        st.textContent = '已保留原图（自动处理已关闭），可手动填写信息后保存';
+        st.className = 'cut-status';
+        $('#btnRetryAI').style.display = 'none';
+        hideProgress();
+        setAIProgress(null);
+        return;
+      }
 
       // 2. AI 抠图（u2netp，自动分件；失败 → 纯色背景移除兜底）
       st.textContent = '';
       showIndeterminate('AI 正在识别衣物并抠图…');
       st.className = 'cut-status busy';
       let pieces = null, multiple = false, cutMode = 'ai';
-      try {
-        const r = await aiRemoveBackground(origin);
-        pieces = r.pieces; multiple = r.multiple;
-      } catch (err) {
-        console.warn('AI 抠图失败，走快速兜底:', err.message);
-        pieces = null;
-      }
-      hideProgress();
-
-      if (!pieces) {
-        st.textContent = 'AI 模型加载失败，尝试快速抠图…';
+      if (wantCut) {
         try {
-          const cut = await fastRemoveBg(origin);
-          pieces = [cut];
-          cutMode = 'fast';
-        } catch { pieces = [origin]; cutMode = 'none'; }
+          const r = await aiRemoveBackground(origin);
+          pieces = r.pieces; multiple = r.multiple;
+        } catch (err) {
+          console.warn('AI 抠图失败，走快速兜底:', err.message);
+          pieces = null;
+        }
+        hideProgress();
+
+        if (!pieces) {
+          st.textContent = 'AI 模型加载失败，尝试快速抠图…';
+          try {
+            const cut = await fastRemoveBg(origin);
+            pieces = [cut];
+            cutMode = 'fast';
+          } catch { pieces = [origin]; cutMode = 'none'; }
+        }
+      } else {
+        // 不抠图模式：直接用原图（仍跑分类）
+        pieces = [origin];
+        cutMode = 'none';
+        hideProgress();
       }
       uploadQueue = []; queueIndex = 0;
 
@@ -2221,15 +2296,19 @@ async function init() {
 
       // 3b. 单件：现有流程
       pendingImage = pieces[0];
+      pendingCut = wantCut ? pieces[0] : null; // 可切回原图
       renderPhotoPreview(pendingImage);
+      updateImageToggle();
 
       // 识别衣物属性（品类/厚薄/季节）
       st.textContent = '正在识别衣物类型…';
       st.className = 'cut-status busy';
       showIndeterminate('正在识别衣物类型（品类/厚薄/季节）…');
       let cls = null;
-      if (cutMode !== 'none') {
+      if (wantCls && cutMode !== 'none') {
         cls = await classifyCloth(pendingImage).catch(err => { console.warn('分类失败:', err.message); return null; });
+      } else if (wantCls && cutMode === 'none' && mode === 'classify') {
+        cls = await classifyCloth(origin).catch(err => { console.warn('分类失败:', err.message); return null; });
       }
       hideProgress();
 
@@ -2260,6 +2339,10 @@ async function init() {
         st.textContent = 'AI 模型加载失败，已用快速抠图。识别：' + parts.join(' · ');
         st.className = 'cut-status err';
         $('#btnRetryAI').style.display = 'inline-block';
+      } else if (mode === 'classify') {
+        st.textContent = '已保留原图（未抠图）。识别：' + parts.join(' · ') + '（可调整）';
+        st.className = 'cut-status ok';
+        $('#btnRetryAI').style.display = 'none';
       } else {
         st.textContent = '抠图不可用（已保留原图）。识别：' + parts.join(' · ') + '，可手动填写后保存';
         st.className = 'cut-status err';

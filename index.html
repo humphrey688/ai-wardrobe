@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f6f7f9">
 <title>AI 衣柜 · 天气穿搭助手</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%234fc3a1'/%3E%3Ctext x='50' y='68' font-size='52' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3E%E8%A1%A3%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css?v=20261104120722">
+  <link rel="stylesheet" href="style.css?v=20261104122508">
 <link rel="manifest" href="manifest.webmanifest">
 </head>
 <body>
@@ -164,6 +164,19 @@
         </div>
       </div>
 
+      <div class="section-title">照片处理方式</div>
+      <div class="card">
+        <div class="field">
+          <label>上传照片后怎么处理</label>
+          <div class="chips" id="aiModeChips">
+            <button class="chip active" data-aimode="full">AI 抠图 + 自动识别</button>
+            <button class="chip" data-aimode="classify">不抠图，只识别品类</button>
+            <button class="chip" data-aimode="manual">完全手动（用原图）</button>
+          </div>
+          <div class="field-note">抠图效果不满意时，可在添加衣物的弹窗里一键切回原图。选择「只识别」或「完全手动」会跳过抠图，也不用下载 AI 模型，上传后秒存。</div>
+        </div>
+      </div>
+
       <div class="section-title">收纳位置</div>
       <div class="card">
         <div class="field">
@@ -241,6 +254,11 @@
         </div>
       </div>
       <div class="cut-status" id="cutStatus"></div>
+      <div class="img-toggle" id="imgToggle" style="display:none">
+        <span class="img-toggle-label">用哪张图</span>
+        <button class="btn-mini" id="btnUseOriginal">原图</button>
+        <button class="btn-mini" id="btnUseCut">抠图</button>
+      </div>
       <div class="progress-wrap" id="aiProgressWrap" style="display:none">
         <div class="progress-bar"><i id="aiProgressBar"></i></div>
         <div class="progress-text" id="aiProgressText">准备中…</div>
@@ -360,6 +378,6 @@
   <input type="file" id="importFile" accept="application/json" hidden>
 
 </div>
-<script src="app.js?v=20261104120722"></script>
+<script src="app.js?v=20261104122508"></script>
 </body>
 </html>
