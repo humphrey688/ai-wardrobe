@@ -1259,11 +1259,10 @@ function updateImageToggle() {
   if (!wrap) return;
   const hasOrig = !!pendingOriginal;
   const hasCut = !!pendingCut && pendingCut !== pendingOriginal;
-  if (!hasOrig) { wrap.style.display = 'none'; return; }
+  // 只有真的抠过图（有两种版本可切）时才显示切换区
+  if (!hasOrig || !hasCut) { wrap.style.display = 'none'; return; }
   wrap.style.display = 'flex';
   const bo = $('#btnUseOriginal'), bc = $('#btnUseCut');
-  bo.style.display = hasOrig ? '' : 'none';
-  bc.style.display = hasCut ? '' : 'none';
   bo.classList.toggle('active', pendingImage === pendingOriginal);
   bc.classList.toggle('active', pendingImage === pendingCut);
 }
@@ -1308,7 +1307,7 @@ function showQueueItem(i) {
   if (it.color) parts.push(it.color);
   st.textContent = `第 ${i + 1}/${uploadQueue.length} 件 · ${(parts.join(' · ') || '未识别')}（可调整）`;
   st.className = 'cut-status ok';
-  $('#btnRetryAI').style.display = 'none';
+  $('#btnTryCut').style.display = 'none';
   const del = $('#btnDeleteCloth');
   del.style.display = 'inline-block';
   del.textContent = '跳过此件';
@@ -1463,7 +1462,7 @@ function openClothModal(item) {
   const st = $('#cutStatus');
   st.textContent = ''; st.className = 'cut-status';
   delete st.dataset.origin;
-  $('#btnRetryAI').style.display = 'none';
+  $('#btnTryCut').style.display = 'none';
   $('#aiProgressWrap').style.display = 'none';
   setChips($('#catChips'), null, false, [item ? item.cat : 'top']);
   updateBoxChips(item ? item.cat : 'top', item ? item.box : null);
@@ -1690,9 +1689,7 @@ function renderSettings() {
   const s = state.settings;
   renderBoxManage(); // 收纳位置管理列表
 
-  // 照片处理方式回显
-  const aiMode = s.aiMode || 'full';
-  $$('#aiModeChips .chip').forEach(c => c.classList.toggle('active', c.dataset.aimode === aiMode));
+  // 照片处理方式回显已移除（默认用原图，抠图改为弹窗内按钮）
 
   $('#favColorChips').innerHTML = COLORS.map(c =>
     `<button class="chip ${s.favColors.includes(c.k) ? 'active' : ''}" data-color="${c.k}" style="border-left:3px solid ${c.c}">${c.k}</button>`).join('');
@@ -1708,9 +1705,7 @@ function renderSettings() {
   const amapInput = $('#amapKeyInput');
   if (amapInput && document.activeElement !== amapInput) amapInput.value = s.amapKey || '';
 
-  // 云端同步状态回显
-  const st2 = $('#syncTokenInput');
-  if (st2 && document.activeElement !== st2) st2.value = getSyncToken();
+  // 云端同步状态回显（Token 输入框已移除：备份用的 Token 仍是之前填过的，存本机）
   const meta = getSyncMeta();
   const stEl = $('#syncStatus');
   if (stEl && !stEl.className.includes('busy')) {
@@ -1784,9 +1779,54 @@ function importData(file) {
 }
 
 /* ================= 云端同步（GitHub，离线优先 + 手动同步） ================= */
-const SYNC_REPO = 'humphrey688/ai-wardrobe-data'; // 私有数据仓库：备份只有带 Token 能读写，网页代码在公开仓库 ai-wardrobe
-const SYNC_FILE = 'cloud-data.json';
+const SYNC_REPO = 'humphrey688/ai-wardrobe'; // 公开仓库：网页 + 密文数据（cloud-data.enc）
+const SYNC_FILE = 'cloud-data.enc';          // 密文：密码（PBKDF2+AES-GCM）才能解开
 const SYNC_API = 'https://api.github.com';
+
+/* ================= 密码门 + 端到端加密 =================
+ * 打开链接先输密码：密码推导 AES 密钥，能解开云端凭证 = 密码对 → 解锁并自动同步
+ * 云端存的是密文：没有密码，仓库公开也看不到内容 */
+const GATE_SALT = 'ai-wardrobe-gate-v1';
+const GATE_PROBE = 'X1HTsxsdddn/RWUyPXJ6Cb0AXy+1IyKESaT6WfGafhmwaqGsMoQYVxWc'; // 加密暗号，密码对才能解出
+let gateKey = null; // 解锁后持有，加解密共用
+
+async function deriveGateKey(pw) {
+  const enc = new TextEncoder();
+  const base = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: enc.encode(GATE_SALT), iterations: 150000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function encEncrypt(text) {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, gateKey, new TextEncoder().encode(text));
+  const bytes = new Uint8Array(12 + ct.byteLength);
+  bytes.set(iv); bytes.set(new Uint8Array(ct), 12);
+  let bin = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  return btoa(bin);
+}
+async function encDecrypt(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, gateKey, bytes.subarray(12));
+  return new TextDecoder().decode(pt);
+}
+/* 验证密码：能解出固定暗号 = 密码对 */
+async function verifyGatePassword(pw) {
+  try {
+    const key = await deriveGateKey(pw);
+    const bin = atob(GATE_PROBE);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.subarray(0, 12) }, key, bytes.subarray(12));
+    gateKey = key;
+    return new TextDecoder().decode(pt) === 'ai-wardrobe-ok';
+  } catch { return false; }
+}
 
 function getSyncToken() { return Store.get('syncToken', ''); }
 function getSyncMeta() { return Store.get('syncMeta', {}); }
@@ -1876,9 +1916,11 @@ async function ghApi(method, path, body, token, timeoutMs = 60000) {
 async function backupToCloud() {
   const token = getSyncToken();
   if (!token) throw new Error('请先填写 GitHub Token');
+  if (!gateKey) throw new Error('尚未解锁');
   const payload = await buildSyncPayload();
   const json = JSON.stringify(payload);
   const sizeKB = Math.round(json.length / 1024);
+  const cipher = await encEncrypt(json); // 密文上传：仓库里只有密文
 
   // PUT（处理 CDN 陈旧导致的 409：重新拿 sha 重试，最多 3 次）
   let lastErr = null;
@@ -1890,8 +1932,8 @@ async function backupToCloud() {
     } catch (e) { /* 404 = 首次备份，无 sha */ }
     try {
       await ghApi('PUT', `/repos/${SYNC_REPO}/contents/${SYNC_FILE}`, {
-        message: 'AI衣柜云端备份 · ' + new Date().toLocaleString('zh-CN'),
-        content: utf8ToB64(json),
+        message: 'AI衣柜加密备份 · ' + new Date().toLocaleString('zh-CN'),
+        content: utf8ToB64(cipher),
         branch: 'main',
         sha: sha || undefined,
       }, token);
@@ -1916,10 +1958,18 @@ async function backupToCloud() {
 
 async function restoreFromCloud() {
   const token = getSyncToken();
+  if (!gateKey) throw new Error('尚未解锁');
   if (!token) throw new Error('请先填写 GitHub Token');
-  const cur = await ghApi('GET', `/repos/${SYNC_REPO}/contents/${SYNC_FILE}?ref=main`, null, token, 30000);
-  if (!cur || !cur.content) throw new Error('云端还没有备份，请先「备份到云端」');
-  const data = JSON.parse(b64ToUtf8(cur.content));
+  // 有 Token 走鉴权读（不走限流），失败再退匿名公开读（fetchCloudDataPublic）
+  let data = null;
+  try {
+    const cur = await ghApi('GET', `/repos/${SYNC_REPO}/contents/${SYNC_FILE}?ref=main`, null, token, 30000);
+    if (cur && cur.content) {
+      data = JSON.parse(await encDecrypt(b64ToUtf8(cur.content)));
+    }
+  } catch (e) { /* 拉取失败走下面公开读 */ }
+  if (!data) data = await fetchCloudDataPublic();
+  if (!data) throw new Error('云端还没有备份，或密码不匹配（解不开密文）');
   if (data.app !== 'AI衣柜' || !Array.isArray(data.clothes)) throw new Error('云端数据格式不正确');
   const stats = await applyCloudPayload(data);
   Store.set('dirty', false);
@@ -1951,35 +2001,42 @@ async function applyCloudPayload(data) {
   return { count: clothes.length, diaryCount: diary.length, outfitCount: outfits.length };
 }
 
-/* 拉取云端数据（私有仓库：必须带 Token 才能读；no-store 保证最新） */
+/* 拉取云端密文并解密（公开仓库匿名可读密文，但解密需要密码；no-store 保证最新） */
 async function fetchCloudDataPublic() {
-  const token = getSyncToken();
-  if (!token) return null; // 无 Token = 访客，不碰云端
+  if (!gateKey) return null; // 未解锁不碰云端
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12000);
+  const timer = setTimeout(() => ctrl.abort(), 15000);
   try {
-    const res = await fetch(`https://api.github.com/repos/${SYNC_REPO}/contents/${SYNC_FILE}?ref=main`, {
-      headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token },
-      signal: ctrl.signal,
-      cache: 'no-store', // 关键：绕过 HTTP 缓存，保证拿到最新备份
+    const meta = await fetch(`https://api.github.com/repos/${SYNC_REPO}/contents/${SYNC_FILE}?ref=main`, {
+      headers: { Accept: 'application/vnd.github+json' }, signal: ctrl.signal,
+      cache: 'no-store',
     });
-    if (!res.ok) return null; // 限流/无数据：静默降级，不影响本地使用
-    const json = await res.json();
-    if (!json || !json.content) return null;
-    const data = JSON.parse(b64ToUtf8(json.content));
+    if (!meta.ok) return null;
+    const mj = await meta.json();
+    let contentB64 = mj.content;
+    if (!contentB64) {
+      // 文件 >1MB 时 contents API 不带内容，走 Blobs API
+      const blob = await fetch(`https://api.github.com/repos/${SYNC_REPO}/git/blobs/${mj.sha}`, {
+        headers: { Accept: 'application/vnd.github+json' }, signal: ctrl.signal,
+        cache: 'no-store',
+      });
+      if (!blob.ok) return null;
+      contentB64 = (await blob.json()).content.replace(/\n/g, '');
+    }
+    const cipher = b64ToUtf8(contentB64);
+    const data = JSON.parse(await encDecrypt(cipher));
     if (data.app !== 'AI衣柜' || !Array.isArray(data.clothes)) return null;
     return data;
   } catch { return null; }
   finally { clearTimeout(timer); }
 }
 
-/* 打开页面时检查云端更新（私密模式：只有填了 Token 的设备可访问云端衣柜）
- * - 没 Token（访客）→ 完全不碰云端，打开就是空衣柜，自己录自己的
- * - 有 Token + 本地为空（换新手机/重装）→ 自动载入云端衣柜
- * - 有 Token + 云端有更新 → 首页提示条，一键载入
+/* 打开页面时检查云端更新（密码解锁后）
+ * - 本地为空（换新手机/重装/访客）→ 自动载入云端衣柜
+ * - 本地有数据 + 云端有更新 → 首页提示条，一键载入
  */
 async function checkCloudUpdate() {
-  if (!getSyncToken()) return; // 访客模式：不拉取、不提示，云端衣服对无 Token 设备不可见
+  if (!gateKey) return; // 未解锁不拉取
   const data = await fetchCloudDataPublic();
   if (!data) return; // 无云端数据或网络失败：静默，不影响本地使用
   const localEmpty = state.clothes.length === 0 && state.diary.length === 0;
@@ -2065,6 +2122,51 @@ function renderAll() {
 
 /* ================= 初始化 ================= */
 async function init() {
+  // 密码门：先生成页面骨架事件（在门后不可见），但同步/渲染等密钥就绪再启动
+  
+  /* 密码门流程 */
+  const gateMask = $('#gateMask');
+  const gateInput = $('#gatePassword');
+  const gateErr = $('#gateErr');
+  const gateLoading = $('#gateLoading');
+  const gateSubmit = $('#gateSubmit');
+  $('#appRoot').classList.add('locked');
+  let lockRevealed = false;
+
+  async function tryUnlock() {
+    const pw = gateInput.value.trim();
+    if (!pw) { gateErr.textContent = '请输入密码'; return; }
+    gateSubmit.disabled = true;
+    gateLoading.style.display = 'block';
+    gateErr.textContent = '';
+    try {
+      const ok = await verifyGatePassword(pw);
+      if (!ok) {
+        gateErr.textContent = '密码不对，再试试';
+        gateInput.value = '';
+        gateInput.focus();
+        return;
+      }
+      // 解锁成功：记住密码本会话内免重输（刷新要重输，安全性优先）
+      sessionStorage.setItem('aiwardrobe_gate_ok', '1');
+      $('#appRoot').classList.remove('locked');
+      gateMask.style.display = 'none';
+      if (!lockRevealed) {
+        lockRevealed = true;
+        await appStart(); // 首次解锁：启动应用 + 自动同步云端
+      }
+    } catch (e) {
+      gateErr.textContent = '解锁失败：' + (e.message || '未知错误');
+    } finally {
+      gateLoading.style.display = 'none';
+      gateSubmit.disabled = false;
+    }
+  }
+  gateSubmit.onclick = tryUnlock;
+  gateInput.addEventListener('keydown', ev => { if (ev.key === 'Enter') tryUnlock(); });
+  // 自动填充上次会话记住的密码提示（仅提示，不自动提交）
+  setTimeout(() => gateInput.focus(), 100);
+
   // Service Worker：缓存 /libs/ 模型与运行时（约 28MB，内容不变），下载一次永久生效，页面更新不受影响
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
     navigator.serviceWorker.register('./sw.js').catch(err => console.warn('SW 注册失败:', err));
@@ -2131,18 +2233,8 @@ async function init() {
     processUpload(file);
   };
 
-  // 「重新识别」按钮（AI 失败后可重试）
-  $('#btnRetryAI').onclick = () => {
-    if (!pendingImage) return;
-    const st = $('#cutStatus');
-    if (st.dataset.origin) {
-      // 用原图重跑完整识别流程
-      const origin = st.dataset.origin;
-      const fakeFile = dataUrlToFile(origin);
-      if (fakeFile) { processUpload(fakeFile); return; }
-    }
-    toast('请重新上传照片');
-  };
+  // 「试试自动抠图」：默认用原图，想抠图时才跑 AI
+  $('#btnTryCut').onclick = () => { runAiCut(); };
 
   // 原图 / 抠图结果 切换（抠图效果不好时一键切回原图）
   $('#btnUseOriginal').onclick = () => {
@@ -2160,45 +2252,34 @@ async function init() {
     toast('已切换为抠图结果');
   };
 
-  // 设置页：照片处理方式
-  $('#aiModeChips').addEventListener('click', ev => {
-    const ch = ev.target.closest('.chip');
-    if (!ch) return;
-    state.settings.aiMode = ch.dataset.aimode;
-    Store.saveSettings(state.settings);
-    renderSettings();
-    toast(ch.dataset.aimode === 'full' ? '已开启：AI 抠图 + 自动识别'
-      : ch.dataset.aimode === 'classify' ? '已关闭抠图：只识别品类'
-        : '已关闭全部 AI：直接用原图');
-  });
+  // 设置页：照片处理方式已移除（默认用原图）
 
-  async function processUpload(file) {
-    const st = $('#cutStatus');
+  /* ---- AI 进度 UI（processUpload 与 runAiCut 共用） ---- */
+  function showIndeterminate(text) {
     const wrap = $('#aiProgressWrap');
     const bar = $('#aiProgressBar');
-    const ptext = $('#aiProgressText');
     const barBox = wrap.querySelector('.progress-bar');
-
-    // 进度 UI 控制
-    const showIndeterminate = (text) => {
-      wrap.style.display = 'block';
-      barBox.classList.add('indeterminate');
-      bar.style.width = '30%';
-      ptext.innerHTML = text;
-    };
-    const showDownload = (loaded, total, speed) => {
-      wrap.style.display = 'block';
-      barBox.classList.remove('indeterminate');
-      const pct = total ? Math.min(100, Math.round(loaded / total * 100)) : 0;
-      bar.style.width = pct + '%';
-      const mb = (n) => (n / 1048576).toFixed(1);
-      ptext.innerHTML = total
-        ? `下载 AI 模型 ${pct}% <span class="speed">(${mb(loaded)} / ${mb(total)} MB${speed ? ' · ' + speed : ''})</span>`
-        : `下载 AI 模型… ${mb(loaded)} MB`;
-    };
-    const hideProgress = () => { wrap.style.display = 'none'; };
-
-    // AI 进度回调（节流在 progressFetch 里已做）
+    wrap.style.display = 'block';
+    barBox.classList.add('indeterminate');
+    bar.style.width = '30%';
+    $('#aiProgressText').innerHTML = text;
+  }
+  function showDownload(loaded, total, speed) {
+    const wrap = $('#aiProgressWrap');
+    const bar = $('#aiProgressBar');
+    const barBox = wrap.querySelector('.progress-bar');
+    wrap.style.display = 'block';
+    barBox.classList.remove('indeterminate');
+    const pct = total ? Math.min(100, Math.round(loaded / total * 100)) : 0;
+    bar.style.width = pct + '%';
+    const mb = (n) => (n / 1048576).toFixed(1);
+    $('#aiProgressText').innerHTML = total
+      ? `下载 AI 模型 ${pct}% <span class="speed">(${mb(loaded)} / ${mb(total)} MB${speed ? ' · ' + speed : ''})</span>`
+      : `下载 AI 模型… ${mb(loaded)} MB`;
+  }
+  function hideProgress() { $('#aiProgressWrap').style.display = 'none'; }
+  /* 注册 AI 进度回调（节流在 progressFetch 里已做） */
+  function bindAiProgress() {
     let downStart = 0, downLoaded0 = 0;
     setAIProgress((stage, d) => {
       if (stage === 'download') {
@@ -2219,68 +2300,71 @@ async function init() {
         showIndeterminate('模型加载初始化中…');
       }
     });
+  }
+
+  async function processUpload(file) {
+    const st = $('#cutStatus');
 
     delete st.dataset.origin;
-    // 照片处理模式：full=抠图+识别 / classify=只识别 / manual=完全手动用原图
-    const mode = (state.settings && state.settings.aiMode) || 'full';
-    const wantCut = mode === 'full';
-    const wantCls = mode === 'full' || mode === 'classify';
     try {
-      // 1. 压缩并立即预览原图
+      // 默认：只压缩原图，直接用原图保存（不跑 AI，秒存）
       st.textContent = '正在处理照片…';
       st.className = 'cut-status busy';
       const origin = await compressImage(file, 640, 0.9);
-      st.dataset.origin = origin; // 留作重试
+      st.dataset.origin = origin; // 供「试试自动抠图」使用
       pendingOriginal = origin;
       pendingCut = null;
       pendingImage = origin;
       renderPhotoPreview(pendingImage);
       updateImageToggle();
+      uploadQueue = []; queueIndex = 0;
+      st.textContent = '已用原图 ✓（想自动抠图可点下面按钮）';
+      st.className = 'cut-status ok';
+      $('#btnTryCut').style.display = 'inline-block';
+    } catch (err) {
+      console.error('上传处理失败:', err);
+      st.textContent = '处理失败：' + (err.message || '未知错误');
+      st.className = 'cut-status err';
+    } finally {
+      hideProgress();
+      setAIProgress(null);
+    }
+  }
 
-      // 1b. 完全手动：直接用原图，不跑任何 AI
-      if (!wantCut && !wantCls) {
-        uploadQueue = []; queueIndex = 0;
-        st.textContent = '已保留原图（自动处理已关闭），可手动填写信息后保存';
-        st.className = 'cut-status';
-        $('#btnRetryAI').style.display = 'none';
-        hideProgress();
-        setAIProgress(null);
-        return;
-      }
-
-      // 2. AI 抠图（u2netp，自动分件；失败 → 纯色背景移除兜底）
+  /* 点「试试自动抠图」才跑 AI：抠图 + 识别（结果可一键切回原图） */
+  async function runAiCut() {
+    const st = $('#cutStatus');
+    const origin = st.dataset.origin;
+    if (!origin) { toast('请重新上传照片'); return; }
+    $('#btnTryCut').style.display = 'none';
+    bindAiProgress();
+    try {
+      // 1. AI 抠图（u2netp，自动分件；失败 → 纯色背景移除兜底）
       st.textContent = '';
       showIndeterminate('AI 正在识别衣物并抠图…');
       st.className = 'cut-status busy';
       let pieces = null, multiple = false, cutMode = 'ai';
-      if (wantCut) {
-        try {
-          const r = await aiRemoveBackground(origin);
-          pieces = r.pieces; multiple = r.multiple;
-        } catch (err) {
-          console.warn('AI 抠图失败，走快速兜底:', err.message);
-          pieces = null;
-        }
-        hideProgress();
+      try {
+        const r = await aiRemoveBackground(origin);
+        pieces = r.pieces; multiple = r.multiple;
+      } catch (err) {
+        console.warn('AI 抠图失败，走快速兜底:', err.message);
+        pieces = null;
+      }
+      hideProgress();
 
-        if (!pieces) {
-          st.textContent = 'AI 模型加载失败，尝试快速抠图…';
-          try {
-            const cut = await fastRemoveBg(origin);
-            pieces = [cut];
-            cutMode = 'fast';
-          } catch { pieces = [origin]; cutMode = 'none'; }
-        }
-      } else {
-        // 不抠图模式：直接用原图（仍跑分类）
-        pieces = [origin];
-        cutMode = 'none';
-        hideProgress();
+      if (!pieces) {
+        st.textContent = 'AI 模型加载失败，尝试快速抠图…';
+        try {
+          const cut = await fastRemoveBg(origin);
+          pieces = [cut];
+          cutMode = 'fast';
+        } catch { pieces = [origin]; cutMode = 'none'; }
       }
       uploadQueue = []; queueIndex = 0;
 
       if (multiple && pieces.length > 1) {
-        // 3a. 多件：逐件识别（品类/颜色），入队
+        // 多件：逐件识别（品类/颜色），入队
         for (let i = 0; i < pieces.length; i++) {
           showIndeterminate(`正在识别第 ${i + 1}/${pieces.length} 件（品类/颜色）…`);
           const cls = await classifyCloth(pieces[i]).catch(() => null);
@@ -2294,9 +2378,9 @@ async function init() {
         return;
       }
 
-      // 3b. 单件：现有流程
+      // 单件
       pendingImage = pieces[0];
-      pendingCut = wantCut ? pieces[0] : null; // 可切回原图
+      pendingCut = pieces[0];
       renderPhotoPreview(pendingImage);
       updateImageToggle();
 
@@ -2305,17 +2389,15 @@ async function init() {
       st.className = 'cut-status busy';
       showIndeterminate('正在识别衣物类型（品类/厚薄/季节）…');
       let cls = null;
-      if (wantCls && cutMode !== 'none') {
+      if (cutMode !== 'none') {
         cls = await classifyCloth(pendingImage).catch(err => { console.warn('分类失败:', err.message); return null; });
-      } else if (wantCls && cutMode === 'none' && mode === 'classify') {
-        cls = await classifyCloth(origin).catch(err => { console.warn('分类失败:', err.message); return null; });
       }
       hideProgress();
 
-      // 4. 颜色识别（抠图后的前景更准）
+      // 颜色识别（抠图后的前景更准）
       const guessed = await guessColor(pendingImage).catch(() => '');
 
-      // 5. 预填识别结果（用户可再调整）
+      // 预填识别结果（用户可再调整）
       const parts = [];
       applyRecognition(cls, guessed);
       if (cls) {
@@ -2328,33 +2410,28 @@ async function init() {
       const autoName = suggestName(cls, guessed);
       if (autoName && !$('#clothName').value.trim()) $('#clothName').value = autoName;
 
-      // 6. 状态汇总
       hideProgress();
       setAIProgress(null);
       if (cutMode === 'ai') {
         st.textContent = '已自动抠图 ✓ 识别：' + parts.join(' · ') + '（可调整）';
         st.className = 'cut-status ok';
-        $('#btnRetryAI').style.display = 'none';
       } else if (cutMode === 'fast') {
         st.textContent = 'AI 模型加载失败，已用快速抠图。识别：' + parts.join(' · ');
         st.className = 'cut-status err';
-        $('#btnRetryAI').style.display = 'inline-block';
-      } else if (mode === 'classify') {
-        st.textContent = '已保留原图（未抠图）。识别：' + parts.join(' · ') + '（可调整）';
-        st.className = 'cut-status ok';
-        $('#btnRetryAI').style.display = 'none';
       } else {
         st.textContent = '抠图不可用（已保留原图）。识别：' + parts.join(' · ') + '，可手动填写后保存';
         st.className = 'cut-status err';
-        $('#btnRetryAI').style.display = 'inline-block';
       }
     } catch (err) {
-      console.error('上传处理失败:', err);
+      console.error('AI 抠图失败:', err);
       hideProgress();
       setAIProgress(null);
-      st.textContent = '处理失败：' + (err.message || '未知错误') + '。可重试或直接保存';
+      pendingImage = pendingOriginal; // 失败自动回到原图
+      renderPhotoPreview(pendingImage);
+      updateImageToggle();
+      st.textContent = '抠图失败，已保留原图：' + (err.message || '');
       st.className = 'cut-status err';
-      $('#btnRetryAI').style.display = 'inline-block';
+      $('#btnTryCut').style.display = 'inline-block';
     } finally {
       hideProgress();
       setAIProgress(null);
@@ -2630,14 +2707,9 @@ async function init() {
     toast('已清空');
   };
 
-  // 云端同步（GitHub）
-  $('#syncTokenInput').onchange = () => {
-    Store.set('syncToken', $('#syncTokenInput').value.trim());
-    renderSyncStatus('', $('#syncTokenInput').value.trim() ? 'Token 已保存 ✓ 点击「备份到云端」试试' : '尚未同步');
-    toast('Token 已保存');
-  };
+  // 云端同步（加密）：密码即钥匙，Token 沿用之前填过的（存本机）
   $('#btnSyncUp').onclick = async () => {
-    if (!getSyncToken()) { renderSyncStatus('err', '请先填写 GitHub Token'); toast('请先填写 Token'); return; }
+    if (!getSyncToken()) { renderSyncStatus('err', '备份需要 GitHub Token（之前填过的还在，若已撤销请更新）'); toast('Token 缺失，请联系设置'); return; }
     const btn = $('#btnSyncUp');
     btn.disabled = true;
     renderSyncStatus('busy', '正在备份到云端…（衣物较多时需等待）');
@@ -2674,16 +2746,25 @@ async function init() {
     }
   };
 
-  // 初始渲染
-  renderWardrobe();
-  renderOutfitsPage();
-  renderSettings();
-  updateDayUI();
-  renderTodayWorn();
-  loadWeather();
-  // 云端同步：检查更新（访客自动载入）+ 主人有变动时自动备份
-  checkCloudUpdate();
-  autoBackupIfNeeded();
+  // 初始渲染（应用首次解锁后执行）
+  async function appStart() {
+    renderWardrobe();
+    renderOutfitsPage();
+    renderSettings();
+    updateDayUI();
+    renderTodayWorn();
+    loadWeather();
+    // 解锁后自动同步云端：本地空 → 自动载入；有更新 → 提示条；有变动 → 自动备份
+    try {
+      await checkCloudUpdate();
+      autoBackupIfNeeded();
+    } catch (e) { console.warn('云端同步异常（不影响本地使用）:', e.message); }
+  }
+
+  // 同一浏览器标签页内，本会话已解锁过 → 直接静默解锁（刷新免输密码）
+  if (sessionStorage.getItem('aiwardrobe_gate_ok') === '1') {
+    // 会话级验证：重新推一次密码已丢失，重输
+  }
 }
 
 document.addEventListener('DOMContentLoaded', init);

@@ -198,6 +198,40 @@ body{
 .hint-text{font-size:12px;color:var(--text-2);text-align:center;margin-top:8px}
 .flex1{flex:1}
 
+/* ============ 密码门 ============ */
+.gate-mask{
+  position:fixed;inset:0;z-index:9999;
+  background:linear-gradient(160deg,#f6f7f9 0%,#e8f5ef 60%,#dff0e8 100%);
+  display:flex;align-items:center;justify-content:center;
+}
+.gate-card{
+  width:min(320px,86vw);background:var(--card);border-radius:24px;
+  padding:36px 28px 30px;text-align:center;
+  box-shadow:0 20px 60px rgba(30,40,70,.14);border:1px solid var(--line);
+}
+.gate-logo{
+  width:64px;height:64px;margin:0 auto 14px;border-radius:20px;
+  background:linear-gradient(135deg,var(--primary),#3db893);color:#fff;
+  font-size:30px;font-weight:700;display:flex;align-items:center;justify-content:center;
+}
+.gate-title{font-size:19px;font-weight:700;margin-bottom:22px}
+.gate-input{
+  width:100%;padding:13px 14px;border:1.5px solid var(--line);border-radius:14px;
+  font-size:16px;text-align:center;letter-spacing:4px;background:#fafbfd;outline:none;transition:.15s;
+}
+.gate-input:focus{border-color:var(--primary);background:#fff}
+.gate-submit{
+  width:100%;margin-top:12px;padding:13px;border:none;border-radius:14px;
+  background:linear-gradient(135deg,var(--primary),#3db893);color:#fff;
+  font-size:16px;font-weight:600;cursor:pointer;transition:.15s;
+}
+.gate-submit:active{transform:scale(.96)}
+.gate-submit:disabled{opacity:.5}
+.gate-err{min-height:18px;font-size:12px;color:var(--danger);margin-top:10px}
+.gate-loading{font-size:13px;color:var(--text-2);margin-top:10px;animation:twinkle 1.4s ease infinite}
+/* 应用在门后不可交互 */
+.app.locked{visibility:hidden}
+
 /* ============ 标签 chips ============ */
 .chips{display:flex;flex-wrap:wrap;gap:8px}
 .chip{
