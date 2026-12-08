@@ -1787,7 +1787,7 @@ const SYNC_API = 'https://api.github.com';
  * 打开链接先输密码：密码推导 AES 密钥，能解开云端凭证 = 密码对 → 解锁并自动同步
  * 云端存的是密文：没有密码，仓库公开也看不到内容 */
 const GATE_SALT = 'ai-wardrobe-gate-v1';
-const GATE_PROBE = 'X1HTsxsdddn/RWUyPXJ6Cb0AXy+1IyKESaT6WfGafhmwaqGsMoQYVxWc'; // 加密暗号，密码对才能解出
+const GATE_PROBE = 'Tn5qFiEpdtKUpJcDbQywvrh726TU6OFD1m3u1h5SKl13p7K0jzAXd3Z1'; // 加密暗号，密码对才能解出
 let gateKey = null; // 解锁后持有，加解密共用
 
 async function deriveGateKey(pw) {
